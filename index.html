@@ -23,6 +23,10 @@
       Connecter en Bluetooth (BLE)
     </button>
 
+    <button id="usbBtn" class="w-full py-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-sm transition active:scale-[0.98]">
+      Connecter en USB (Serial VCP)
+    </button>
+
     <!-- Boutons A / B / C / D -->
     <div class="grid grid-cols-2 gap-3">
       <button data-btn="A" class="cmd-btn py-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 font-bold text-sm active:bg-emerald-600">BTN A</button>
@@ -43,12 +47,15 @@
 
   <script>
     const connectBtn = document.getElementById("connectBtn");
+    const usbBtn = document.getElementById("usbBtn");
     const statusEl = document.getElementById("status");
     const logEl = document.getElementById("log");
     const clearLogBtn = document.getElementById("clearLog");
 
     let device = null;
     let writableChar = null;
+    let serialPort = null;
+    let serialWriter = null;
 
     const addLog = (msg) => {
       const t = new Date().toLocaleTimeString();
@@ -119,24 +126,53 @@
       }
     });
 
+    usbBtn.addEventListener("click", async () => {
+      if (!navigator.serial) {
+        addLog("Erreur : Web Serial non supporté sur ce navigateur (essaie Chrome Desktop, ou une app Serial USB sur Android).");
+        return;
+      }
+      try {
+        addLog("Sélection du port USB Serial (VCP)...");
+        serialPort = await navigator.serial.requestPort();
+        await serialPort.open({ baudRate: 115200 });
+        serialWriter = serialPort.writable.getWriter();
+        setStatus("USB VCP Connecté", true);
+        addLog("Port USB Serial (VCP) ouvert à 115200 bauds !");
+      } catch (err) {
+        addLog(`Erreur USB : ${err.message}`);
+        setStatus("Déconnecté", false);
+      }
+    });
+
     document.querySelectorAll(".cmd-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const key = btn.dataset.btn;
         const payload = `BTN:${key}:1\n`;
         addLog(`Envoi -> ${payload.trim()}`);
+        const enc = new TextEncoder().encode(payload);
+
+        if (serialWriter) {
+          try {
+            await serialWriter.write(enc);
+            addLog("  -> Envoyé via USB (Serial VCP)");
+          } catch (err) {
+            addLog(`Erreur envoi USB : ${err.message}`);
+          }
+          return;
+        }
+
         if (!writableChar) {
-          addLog("  (non envoyé : pas de caractéristique d'écriture BLE active)");
+          addLog("  (non envoyé : aucune connexion USB ou BLE active)");
           return;
         }
         try {
-          const enc = new TextEncoder().encode(payload);
           if (writableChar.properties.writeWithoutResponse) {
             await writableChar.writeValueWithoutResponse(enc);
           } else {
             await writableChar.writeValue(enc);
           }
         } catch (err) {
-          addLog(`Erreur envoi : ${err.message}`);
+          addLog(`Erreur envoi BLE : ${err.message}`);
         }
       });
     });
