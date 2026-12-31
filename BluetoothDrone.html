@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Test Bluetooth → Radiomaster TX15</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-zinc-950 text-zinc-100 min-h-screen p-4 flex items-center justify-center">
+  <div class="w-full max-w-md bg-zinc-900 border border-zinc-800 rounded-2xl p-5 space-y-5 shadow-2xl">
+    <div class="flex items-center justify-between">
+      <h1 class="text-lg font-bold text-white">BT → TX15 Tester</h1>
+      <span id="status" class="text-xs px-2.5 py-1 rounded-full bg-zinc-800 text-zinc-400 border border-zinc-700">
+        Déconnecté
+      </span>
+    </div>
+
+    <p class="text-xs text-zinc-400 leading-relaxed">
+      Étape 1 : connecte ton téléphone (Chrome Android) en Web Bluetooth à la TX15 pour vérifier la liaison et envoyer des trames vers le script <code>BT_Test.lua</code>.
+    </p>
+
+    <button id="connectBtn" class="w-full py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-semibold text-sm transition active:scale-[0.98]">
+      Connecter en Bluetooth (BLE)
+    </button>
+
+    <!-- Boutons A / B / C / D -->
+    <div class="grid grid-cols-2 gap-3">
+      <button data-btn="A" class="cmd-btn py-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 font-bold text-sm active:bg-emerald-600">BTN A</button>
+      <button data-btn="B" class="cmd-btn py-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 font-bold text-sm active:bg-emerald-600">BTN B</button>
+      <button data-btn="C" class="cmd-btn py-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 font-bold text-sm active:bg-emerald-600">BTN C</button>
+      <button data-btn="D" class="cmd-btn py-4 rounded-xl bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 font-bold text-sm active:bg-emerald-600">BTN D</button>
+    </div>
+
+    <!-- Journal -->
+    <div class="space-y-1.5">
+      <div class="flex justify-between text-xs text-zinc-500">
+        <span>Journal BLE</span>
+        <button id="clearLog" class="text-blue-400 hover:underline">Effacer</button>
+      </div>
+      <pre id="log" class="bg-zinc-950 border border-zinc-800 rounded-xl p-3 text-xs font-mono text-emerald-400 h-36 overflow-y-auto whitespace-pre-wrap"></pre>
+    </div>
+  </div>
+
+  <script>
+    const connectBtn = document.getElementById("connectBtn");
+    const statusEl = document.getElementById("status");
+    const logEl = document.getElementById("log");
+    const clearLogBtn = document.getElementById("clearLog");
+
+    let device = null;
+    let writableChar = null;
+
+    const addLog = (msg) => {
+      const t = new Date().toLocaleTimeString();
+      logEl.textContent += `[${t}] ${msg}\n`;
+      logEl.scrollTop = logEl.scrollHeight;
+    };
+
+    const setStatus = (text, ok = false) => {
+      statusEl.textContent = text;
+      statusEl.className = ok
+        ? "text-xs px-2.5 py-1 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30"
+        : "text-xs px-2.5 py-1 rounded-full bg-zinc-800 text-zinc-400 border border-zinc-700";
+    };
+
+    clearLogBtn.addEventListener("click", () => (logEl.textContent = ""));
+
+    connectBtn.addEventListener("click", async () => {
+      if (!navigator.bluetooth) {
+        addLog("Erreur : Web Bluetooth non supporté sur ce navigateur (utilise Chrome Android en HTTPS/localhost).");
+        return;
+      }
+      try {
+        addLog("Recherche d'appareils BLE...");
+        device = await navigator.bluetooth.requestDevice({
+          acceptAllDevices: true,
+          optionalServices: [
+            "0000ffe0-0000-1000-8000-00805f9b34fb", // BLE UART courant (HM-10 / modules BT)
+            "6e400001-b5a3-f393-e0a9-e50e24dcca9e", // Nordic UART Service
+            "0000fff0-0000-1000-8000-00805f9b34fb"
+          ]
+        });
+
+        device.addEventListener("gattserverdisconnected", () => {
+          setStatus("Déconnecté", false);
+          writableChar = null;
+          addLog("TX15 déconnectée.");
+        });
+
+        addLog(`Appareil choisi : ${device.name || "(sans nom)"}`);
+        const server = await device.gatt.connect();
+        setStatus("Connecté", true);
+        addLog("Connexion GATT réussie !");
+
+        const services = await server.getPrimaryServices();
+        for (const s of services) {
+          addLog(`Service : ${s.uuid}`);
+          const chars = await s.getCharacteristics();
+          for (const c of chars) {
+            if (c.properties.write || c.properties.writeWithoutResponse) {
+              writableChar = c;
+              addLog(`  -> Caractéristique d'écriture trouvée : ${c.uuid}`);
+            }
+          }
+        }
+
+        if (!writableChar) {
+          addLog("Aucune caractéristique d'écriture trouvée (vérifie le mode Bluetooth de la TX15).");
+        }
+      } catch (err) {
+        addLog(`Erreur BLE : ${err.message}`);
+        setStatus("Déconnecté", false);
+      }
+    });
+
+    document.querySelectorAll(".cmd-btn").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const key = btn.dataset.btn;
+        const payload = `BTN:${key}:1\n`;
+        addLog(`Envoi -> ${payload.trim()}`);
+        if (!writableChar) {
+          addLog("  (non envoyé : pas de caractéristique d'écriture BLE active)");
+          return;
+        }
+        try {
+          const enc = new TextEncoder().encode(payload);
+          if (writableChar.properties.writeWithoutResponse) {
+            await writableChar.writeValueWithoutResponse(enc);
+          } else {
+            await writableChar.writeValue(enc);
+          }
+        } catch (err) {
+          addLog(`Erreur envoi : ${err.message}`);
+        }
+      });
+    });
+  </script>
+</body>
+</html>
